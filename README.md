@@ -6,11 +6,12 @@ The training code is EventKD: a Qwen3-0.6B student learns from a LoRA-tuned Qwen
 
 ## Data
 
-Data lives on Hugging Face (private dataset `datht/unified-ie`), not in git. For training, `download.txt` fetches only
+Data lives on Hugging Face (dataset `datht/unified-ie`), not in git. For training, `download.txt` fetches only
 `processed_data.zip` (every tokenized folder under `processed_data/general_domain/` plus `data/general_domain/ee_label_map.tsv`
 and `ner_label_map.tsv`, 93 MB) and the two Qwen3 models into `models/`; `run.sh` unpacks the zip on its first run, and again whenever the unpacked EE data predates the argument format (no `unknown_args`); an old zip stops it with a message to fetch the zip again.
-The scripts use `models/Qwen3-*` when it's there, else the Hub ids. The untokenized rows (`general_domain/<folder>/*.jsonl`)
-stay on HF for rebuilding:
+The scripts use `models/Qwen3-*` when it's there, else the Hub ids. On a server without that downloader, `bash download.sh`
+fetches what `download.txt` lists into the repo folder (no login: the zips and both models are publicly readable).
+The untokenized rows (`general_domain/<folder>/*.jsonl`) stay on HF for rebuilding:
 
 ```bash
 huggingface-cli download datht/unified-ie --repo-type dataset --local-dir data --include "general_domain/*"
@@ -99,7 +100,7 @@ bash scripts/domains/sft_teacher_4B.sh vietnamese ner vlsp2021       # one Qwen3
 bash scripts/domains/sft_student_0.6B.sh vietnamese                  # SFT student on <domain>/all
 bash run10.sh                                                        # per dataset: SFT, single-teacher EventKD, sfkl (after run9.sh)
 bash run11.sh                                                        # per dataset: KD baselines fkl, rkl, srkl, csd, amid (after run9.sh)
-bash train_teachers.sh                                               # only the 14 teachers (general, bio, vn), GPUs 0-7; skips trained ones (FORCE=1: all)
+bash train_teachers.sh                                               # only the 14 teachers (general, bio, vn), every GPU (GPUS="0 1 2 3" to choose); skips finished ones (FORCE=1: all); other servers: see below
 bash run13.sh                                                        # RAMS reruns of run12.sh, multi-task bam_kd0.5 (+ Nash-MTL, FairGrad on bio/vn), FDD baseline, GPUs 0-7
 bash run14.sh                                                        # LoRA student (STUDENT_LORA=8, as the EventKD paper): all 9 baselines on the 11 datasets without paper numbers, Ours on ee_v2, amtl bio/vn; 8 GPUs, ~18 h
 bash run15.sh                                                        # the 18 run14 jobs not finished at the 2026-12-02 crash (FewRel x4, OntoNotes x9, Ours EE x3, amtl x2); skips any that did finish; 8 GPUs, ~9 h
@@ -108,6 +109,36 @@ DOMAIN=vietnamese KD_TYPE=sfkl W_SPAN=1.0 bash scripts/general_domain/bam_0.6B_4
 ```
 
 Same hyperparameters as the `general_domain` teachers and `mt_v2` students; prompts are the `general_domain` ones, `--max-prompt-length 480`, one identity `label_map.tsv` per domain. Results go to `results/qwen3/<domain>/` (`sft_4B_<folder>_<dataset>`, `sft_0.6B_all`, `bam_0.6B_4B_all/<run>`); `bam_0.6B_4B.sh` reads its teachers from there when `DOMAIN` is set and keeps every other switch.
+
+### Teachers on another server
+
+`train_teachers.sh` takes any number of GPUs: one queue per GPU, the teachers still to train longest first, each to the GPU with the fewest train hours so far. From 4 GPUs up OntoNotes alone sets the finish time. From a fresh clone:
+
+```bash
+uv venv .venv --python 3.12 && uv pip install --python .venv -r requirements.txt     # training environment; ./.venv is found by itself, VENV=<dir> names another
+bash download.sh                                     # the 4 data zips and both models (DRY=1 lists them, ONLY=.zip / ONLY=4B fetches a part)
+uv venv .venv-vllm --python 3.12 && uv pip install --python .venv-vllm vllm==0.27.1   # optional, for H200=1: vLLM answers the large test sets; /venv/main of a vLLM image or VLLM_PY=<its python> also work
+PLAN=1 H200=1 bash train_teachers.sh                 # the queues, the settings and whether vLLM was found; starts nothing
+SMOKE=1 H200=1 bash train_teachers.sh                # every job end to end on 64 rows, into results_smoke/
+H200=1 bash train_teachers.sh                        # the 14 teachers; on 4 GPUs: OntoNotes on one, the other 13 on three
+STATUS=1 bash train_teachers.sh                      # any time: finished teachers (best dev score, LoRA dir), epochs scored of the others, queues still running
+```
+
+The queues run in sessions of their own, so Ctrl-C or a closed console only ends the launcher's copy of the logs; `pkill -f '[t]eacher_job'; pkill -f '[.]/finetune.py'; pkill -f '[v]llm_generate'` stops the training. After a crash or a stopped server the same command trains what has no finished run: a teacher counts as trained only when its last run scored dev for every epoch (`tools/best_lora.py --require-complete`), one that stopped early starts again from its first epoch. Without the flag `best_lora.py` picks as before and warns when its pick comes from such a run. A launch stops when queues of an earlier launch still run, and when a GPU already holds more than 20 GB (a vLLM server image keeps a model on every card: stop that first; `BUSY_OK=1` starts anyway).
+
+When the queues end, the launcher prints one line per teacher: `done` with the best dev score and the LoRA that `tools/best_lora.py` gives the KD scripts, or `FAILED` with the console log. `FAILED` is about this launch: the job ended with an error, whatever an earlier run left on disk (`STATUS=1` reads only the disk). A `done` line also says when the job fell back to 8 x 4 after out-of-memory, and whether vLLM answered or failed.
+
+`H200=1` sets the sizes for a 141 GB card. Each can be set by hand, and without it every job gets the command it got before:
+
+| | default | `H200=1` | |
+|---|---|---|---|
+| `BATCH_SIZE` x `GRAD_ACC` | 8 x 4 | 16 x 2 | effective batch 32 either way; the `<settings>` dir carries both (`e5-bs16-lr0.0001-G2-...`), so the runs don't overwrite each other. Not bit-identical to 8 x 4 |
+| `EVAL_BATCH_SIZE` | 64 | 128 | |
+| `GEN_BACKEND`, `VLLM_MIN_ROWS` | `hf` | `auto`, 2000 | a test set of 2,000 rows or more (7 of the 14 teachers) is answered by vLLM when a vLLM 0.27 environment whose torch sees the GPU is found (`gen_backend.py`); dev, the small test sets and everything after a vLLM failure by `model.generate()`. `VLLM_TIMEOUT_S=1500`: a vLLM that hangs is given up after 25 min per try |
+
+None of this was measured on an H200: the sizes come from row lengths (a micro-batch of 16 holds at most 12,288 tokens) and vLLM was never run with the 4B teacher. So each has a way back. A job that dies of CUDA out-of-memory trains again at 8 x 4 and evaluation batch 64 (`tools/teacher_job.sh`; the summary names it, the first log stays as `logs/<name>.oom.log`), the launcher says before it starts whether vLLM will be used, and `finetune.py` prints `peak_alloc` after every training log line. Run the smoke line first, then read `peak_alloc` and the seconds per step in the first minutes of the real run.
+
+`pytest tests` checks the launcher (with a stand-in `torchrun`), `best_lora.py`, the backend choice and its fallback in `eval_loop.py`, the teacher scripts' commands and `download.sh` without a GPU. pytest is not in `requirements.txt` (`uv pip install --python .venv pytest`). The tests were written on macOS: on a new server run them once before the smoke line.
 
 Student SFT baseline (Qwen3-0.6B, full fine-tuning, CE only):
 
