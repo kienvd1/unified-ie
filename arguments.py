@@ -96,9 +96,13 @@ def add_data_args(parser: argparse.ArgumentParser):
     group.add_argument("--eval-gen-mode", type=str, default="every", choices=["every", "best"],
                        help="every: dev and test answers at each evaluation (as before); best: dev answers at each "
                             "evaluation, test answers only when the dev score improves")
-    group.add_argument("--gen-backend", choices=["hf", "vllm"], default="hf",
+    group.add_argument("--gen-backend", choices=["hf", "vllm", "auto"], default="hf",
                        help="hf: answers from model.generate(); vllm: from tools/vllm_generate.py in a separate vLLM "
-                            "environment (gen_backend.py), one process only")
+                            "environment (gen_backend.py), one process only; auto: vllm when such an environment "
+                            "works here, else hf, and hf for the rest of the run if vLLM fails")
+    group.add_argument("--vllm-min-rows", type=int, default=0,
+                       help="with vLLM, a split with fewer rows is still answered by model.generate(): every vLLM "
+                            "call loads the model again, which only pays on large test sets")
     group.add_argument("--gen-num", type=int, default=-1)
     group.add_argument("--data-names", type=str, default=None)
     group.add_argument("--prompt-type", type=str, default=None)

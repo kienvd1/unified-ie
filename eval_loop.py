@@ -4,7 +4,9 @@ evaluate() makes a loss pass and, with --eval-gen, a generation pass over one sp
   - the loss pass computes logits only over the label window (label_window), the only
     positions the loss reads;
   - answers come from model.generate() (--gen-backend hf) or from vLLM (--gen-backend vllm,
-    gen_backend.py), decoded and scored with the same code either way.
+    gen_backend.py), decoded and scored with the same code either way. --gen-backend auto takes vLLM
+    when it works here and goes back to model.generate() if it fails; --vllm-min-rows keeps short
+    splits on model.generate().
 It returns (average loss, score). The score is the dev number the trainers select on: for event
 rows the mean of per-dataset trigger F1 with --label-map (else the pooled trigger F1), for relation
 rows (task "re") the mean of per-dataset triple F1, for entity rows (task "ner", needs --label-map) the
@@ -13,6 +15,7 @@ mean of per-dataset entity F1. A split with several tasks (mt_*) gets the mean o
 import json
 import os
 import shutil
+import time
 
 import torch
 import torch.distributed as dist
@@ -25,8 +28,8 @@ from transformers import GenerationConfig
 from data_utils.lm_datasets import label_window
 from ed_eval import (ed_evaluate, ed_evaluate_by_dataset, format_by_dataset, load_label_map, ner_evaluate_by_dataset,
                      re_evaluate_by_dataset)
-from gen_backend import (export_for_vllm, find_vllm_python, resolve_generation_config, row_seed, run_vllm,
-                         unpadded_prompts, vllm_params)
+from gen_backend import (export_for_vllm, find_vllm_python, generate_with_fallback, hf_model, pick_backend,
+                         resolve_generation_config, row_seed, run_vllm, unpadded_prompts, use_vllm, vllm_params)
 from rouge_metric import compute_metrics
 from utils import all_gather, get_rank, print_rank, save_rank
 
@@ -53,14 +56,31 @@ def generation_kwargs(args):
     return {"do_sample": args.do_sample}
 
 
+def _log(args, line):
+    print_rank(line)
+    save_rank(line, os.path.join(args.save, "log.txt"))
+
+
 def check_gen_backend(args, model, tokenizer):
-    """With --gen-backend vllm, refuse to start a run whose evaluation vLLM could not do."""
+    """With --gen-backend vllm, refuse to start a run whose evaluation vLLM could not do. With auto the
+    backend is picked here (gen_backend.pick_backend) and a run is never refused: it uses generate()."""
+    args.gen_backend_auto = args.gen_backend == "auto"
+    if args.gen_backend_auto:
+        args.gen_backend, reason = pick_backend(dist.get_world_size())
+        _log(args, f"generation backend (auto): {args.gen_backend} | {reason}")
     if args.gen_backend != "vllm":
         return
     if dist.get_world_size() != 1:
         raise ValueError("--gen-backend vllm evaluates in one process: run with world size 1")
-    args.vllm_py, args.vllm_version = find_vllm_python()
-    vllm_params(resolve_generation_config(model, eval_generation_config(args, tokenizer), **generation_kwargs(args)))
+    try:
+        args.vllm_py, args.vllm_version = find_vllm_python()
+        vllm_params(resolve_generation_config(model, eval_generation_config(args, tokenizer), **generation_kwargs(args)))
+    except Exception as error:
+        if not args.gen_backend_auto:
+            raise
+        args.gen_backend = "hf"
+        _log(args, f"generation backend (auto): hf | {type(error).__name__}: {error}")
+        return
     print_rank(f"generation backend: vLLM {args.vllm_version} ({args.vllm_py})")
 
 
@@ -82,8 +102,9 @@ def _vllm_responses(args, tokenizer, model, loader, generation_config, split, ep
     params = vllm_params(resolve_generation_config(model, generation_config, **generation_kwargs(args)))
     work_dir = os.path.join(args.save, "vllm_tmp")
     model_dir, lora_dir, rank = export_for_vllm(model, args.model_path, work_dir)
+    weights_gb = sum(p.numel() for p in hf_model(model).parameters()) * 2 / 2 ** 30   # vLLM loads bf16
     outputs = run_vllm(work_dir, model_dir, requests, params, lora_dir=lora_dir, max_lora_rank=rank,
-                       max_model_len=args.max_length, vllm_py=getattr(args, "vllm_py", None))
+                       max_model_len=args.max_length, vllm_py=getattr(args, "vllm_py", None), weights_gb=weights_gb)
     shutil.rmtree(work_dir, ignore_errors=True)
     return tokenizer.batch_decode([o["token_ids"] for o in outputs], skip_special_tokens=True)
 
@@ -173,10 +194,31 @@ def evaluate(args, tokenizer, model, dataset, split, epoch, device, adaptive_thr
     responses = None
     if args.eval_gen:
         generation_config = eval_generation_config(args, tokenizer)
-        if args.gen_backend == "vllm":
-            responses = _vllm_responses(args, tokenizer, model, loader, generation_config, split, epoch)
+
+        def from_generate():
+            return _hf_responses(args, tokenizer, model, loader, generation_config, device)
+
+        def from_vllm():
+            started = time.time()
+            answers = _vllm_responses(args, tokenizer, model, loader, generation_config, split, epoch)
+            # train_teachers.sh counts these lines: its summary says whether vLLM really answered
+            _log(args, f"vLLM answered {split} epoch {epoch}: {len(answers)} rows in {time.time() - started:.0f} s")
+            return answers
+
+        def vllm_gave_up(error):
+            # --gen-backend auto: the training goes on, and no later evaluation waits for vLLM again.
+            # The end of the message: a vLLM log closes with the exception that stopped it.
+            args.gen_backend = "hf"
+            reason = str(error)
+            _log(args, f"vLLM generation failed at {split} epoch {epoch}, model.generate() answers from here on "
+                       f"(what vLLM logged stays in {os.path.join(args.save, 'vllm_tmp')}) | {type(error).__name__}: "
+                       f"{reason if len(reason) <= 2000 else '... ' + reason[-2000:]}")
+
+        if use_vllm(args.gen_backend, len(dataset), args.vllm_min_rows):
+            responses = generate_with_fallback(from_vllm, from_generate, getattr(args, "gen_backend_auto", False),
+                                               vllm_gave_up)
         else:
-            responses = _hf_responses(args, tokenizer, model, loader, generation_config, device)
+            responses = from_generate()
 
     score = torch.tensor([-all_loss / step], device=device)
     if get_rank() == 0:

@@ -140,11 +140,55 @@ def find_vllm_python():
                        "`uv venv .venv-vllm --python 3.12 && uv pip install --python .venv-vllm vllm==0.27.1`")
 
 
+def pick_backend(world_size):
+    """--gen-backend auto: ("vllm" or "hf", why). vLLM only when it can work here: one process, a vLLM
+    environment of the tested line, and its torch sees a GPU (as the H200 default of new_nothing/OpenED)."""
+    if world_size != 1:
+        return "hf", f"{world_size} processes, vLLM evaluates in one process"
+    try:
+        python, version = find_vllm_python()
+    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        return "hf", str(error).split(":")[0]
+    if not vllm_supported(version):
+        return "hf", f"vLLM {version} at {python} is not the tested {TESTED_VLLM}x"
+    if not vllm_sees_gpu(python):
+        return "hf", f"the torch of vLLM {version} at {python} sees no GPU (driver older than its CUDA?)"
+    return "vllm", f"vLLM {version} at {python}"
+
+
+def use_vllm(backend, rows, min_rows):
+    """Does this split go to vLLM? Each vLLM call loads the model again (a minute or more for the 4B
+    teacher), so --vllm-min-rows keeps short splits (dev: 300 rows per dataset) on generate()."""
+    return backend == "vllm" and rows >= min_rows
+
+
+def generate_with_fallback(vllm_fn, hf_fn, allow_fallback, on_fallback):
+    """vllm_fn()'s answers. With --gen-backend auto (allow_fallback) a vLLM failure does not end the
+    training run: on_fallback(error) is told and hf_fn() answers. --gen-backend vllm stays strict."""
+    try:
+        return vllm_fn()
+    except Exception as error:
+        if not allow_fallback:
+            raise
+        on_fallback(error)
+        return hf_fn()
+
+
+def vllm_budget(weights_gb, requested_gb):
+    """(--gpu-memory-gb, --reserve-gb) of a vLLM run. The reserve is what tools/vllm_generate.py keeps out
+    of the KV cache for weights, activations and CUDA graphs: 4 GiB fits the 0.6B student (1.1 GiB of
+    bf16 weights), not the 4B teacher (7.5 GiB), so it grows with the weights. The budget is at least the
+    reserve plus the 6 GiB of cache a 10 GiB budget gave the student, so the student's numbers stay."""
+    reserve = 4.0 if weights_gb is None else max(4.0, weights_gb + 2.5)
+    return max(requested_gb, reserve + 6.0), reserve
+
+
 def run_vllm(work_dir, model_dir, requests, params, lora_dir=None, max_lora_rank=16, max_model_len=None,
-             vllm_py=None):
+             vllm_py=None, weights_gb=None):
     """Answer `requests` ({"prompt_token_ids", "max_tokens", "seed"} each) with tools/vllm_generate.py.
     Returns one {"token_ids": [...]} per request, in order, with "logprobs" when params asks for them.
-    On failure the files stay in work_dir and the error carries the end of the vLLM log."""
+    On failure the files stay in work_dir and the error carries the end of the vLLM log.
+    weights_gb: GiB of the model's weights as vLLM loads them (bf16), for vllm_budget; None = the student's."""
     if not requests:
         return []
     os.makedirs(work_dir, exist_ok=True)
@@ -156,10 +200,11 @@ def run_vllm(work_dir, model_dir, requests, params, lora_dir=None, max_lora_rank
     with open(paths["params.json"], "w") as f:
         json.dump(params, f)
     max_model_len = max_model_len or max(len(r["prompt_token_ids"]) + r["max_tokens"] for r in requests)
+    gpu_gb, reserve_gb = vllm_budget(weights_gb, float(os.environ.get("VLLM_GPU_GB", "10")))
     cmd = [vllm_py or find_vllm_python()[0], VLLM_SCRIPT, "--model", model_dir,
            "--requests", paths["requests.jsonl"], "--params", paths["params.json"],
            "--out", paths["outputs.jsonl"], "--max-model-len", str(max_model_len),
-           "--gpu-memory-gb", os.environ.get("VLLM_GPU_GB", "10")]
+           "--gpu-memory-gb", str(gpu_gb), "--reserve-gb", str(reserve_gb)]
     if lora_dir is not None:
         cmd += ["--lora", lora_dir, "--max-lora-rank", str(max_lora_rank)]
     try:

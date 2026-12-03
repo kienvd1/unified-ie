@@ -32,11 +32,12 @@ def sampling_kwargs(params, request):
 def engine_kwargs(a, total_gb):
     """vllm.LLM arguments. The KV cache gets a fixed size: vLLM would otherwise size it by profiling
     free memory, which the other jobs on a shared card move while it measures (it then finds no room
-    at all, or counts their freed memory as its own). --gpu-memory-gb minus about 4 GiB for weights,
-    activations and CUDA graphs goes to the cache, 1 GiB at least."""
+    at all, or counts their freed memory as its own). --gpu-memory-gb minus --reserve-gb (weights,
+    activations and CUDA graphs: 4 GiB for the 0.6B student, more for a larger model, see
+    gen_backend.vllm_budget) goes to the cache, 1 GiB at least."""
     return dict(model=a.model, skip_tokenizer_init=True, dtype="bfloat16", seed=0, generation_config="vllm",
                 max_model_len=a.max_model_len, gpu_memory_utilization=min(a.gpu_memory_gb / total_gb, 0.9),
-                kv_cache_memory_bytes=int(max(1.0, a.gpu_memory_gb - 4.0) * 2 ** 30),
+                kv_cache_memory_bytes=int(max(1.0, a.gpu_memory_gb - a.reserve_gb) * 2 ** 30),
                 enforce_eager=a.enforce_eager, enable_lora=a.lora is not None,
                 max_lora_rank=allowed_lora_rank(a.max_lora_rank), max_loras=1)
 
@@ -59,6 +60,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--max-model-len", type=int, required=True)
     ap.add_argument("--gpu-memory-gb", type=float, default=10.0)
+    ap.add_argument("--reserve-gb", type=float, default=4.0, help="GiB kept out of the KV cache")
     ap.add_argument("--enforce-eager", action="store_true")
     a = ap.parse_args()
     requests = [json.loads(line) for line in open(a.requests)]
