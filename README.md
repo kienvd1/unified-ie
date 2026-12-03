@@ -128,15 +128,18 @@ The queues run in sessions of their own, so Ctrl-C or a closed console only ends
 
 When the queues end, the launcher prints one line per teacher: `done` with the best dev score and the LoRA that `tools/best_lora.py` gives the KD scripts, or `FAILED` with the console log. `FAILED` is about this launch: the job ended with an error, whatever an earlier run left on disk (`STATUS=1` reads only the disk). A `done` line also says when the job fell back to 8 x 4 after out-of-memory, and whether vLLM answered or failed.
 
-`H200=1` sets the sizes for a 141 GB card. Each can be set by hand, and without it every job gets the command it got before:
+`H200=1` turns on what measurably helped on a 4x H200 box (141 GB each, 2026-12-03). Each can be set by hand, and without it every job gets the command it got before:
 
-| | default | `H200=1` | |
+| | default | `H200=1` | measured |
 |---|---|---|---|
-| `BATCH_SIZE` x `GRAD_ACC` | 8 x 4 | 16 x 2 | effective batch 32 either way; the `<settings>` dir carries both (`e5-bs16-lr0.0001-G2-...`), so the runs don't overwrite each other. Not bit-identical to 8 x 4 |
-| `EVAL_BATCH_SIZE` | 64 | 128 | |
-| `GEN_BACKEND`, `VLLM_MIN_ROWS` | `hf` | `auto`, 2000 | a test set of 2,000 rows or more (7 of the 14 teachers) is answered by vLLM when a vLLM 0.27 environment whose torch sees the GPU is found (`gen_backend.py`); dev, the small test sets and everything after a vLLM failure by `model.generate()`. `VLLM_TIMEOUT_S=1500`: a vLLM that hangs is given up after 25 min per try |
+| `PAD_MULTIPLE` (`--pad-multiple`) | 64 | 8 | a batch is padded to its longest row rounded up to this. Same loss (rows are right padded, attention is causal); 0.88 s instead of 0.92 s per optimizer step on OntoNotes |
+| `GEN_BACKEND`, `VLLM_MIN_ROWS` | `hf` | `auto`, 2000 | a test set of 2,000 rows or more (7 of the 14 teachers) is answered by vLLM when a vLLM 0.27 environment whose torch sees the GPU is found (`gen_backend.py`); dev, the small test sets and everything after a vLLM failure by `model.generate()`. BC5CDR test (4,788 rows): vLLM 1 min, `model.generate()` 7 min; entity F1 85.17 and 85.10. vLLM costs about 35 s to start, so under about 400 rows `model.generate()` is faster. `VLLM_TIMEOUT_S=1500`: a vLLM that hangs is given up after 25 min per try |
+| `BATCH_SIZE` x `GRAD_ACC` | 8 x 4 | 8 x 4 | the card is busy 99% of the time at 8 x 4, so a larger micro-batch buys nothing: 0.91, 0.94 and 0.95 s per step at 8 x 4, 16 x 2 and 32 x 1, with 41, 93 and 133 GB (32 x 1 ran out of memory). Two jobs on one card each ran at half speed |
+| `EVAL_BATCH_SIZE` | 64 | 64 | `model.generate()` answered the 4,788 rows in 6.7, 6.6 and 6.9 min at 64, 128 and 256 |
 
-None of this was measured on an H200: the sizes come from row lengths (a micro-batch of 16 holds at most 12,288 tokens) and vLLM was never run with the 4B teacher. So each has a way back. A job that dies of CUDA out-of-memory trains again at 8 x 4 and evaluation batch 64 (`tools/teacher_job.sh`; the summary names it, the first log stays as `logs/<name>.oom.log`), the launcher says before it starts whether vLLM will be used, and `finetune.py` prints `peak_alloc` after every training log line. Run the smoke line first, then read `peak_alloc` and the seconds per step in the first minutes of the real run.
+The trainer waits for the GPU: one CPU core per job is busy, and less than 1% of a step's wall-clock time is outside the GPU step (`--num-workers 0` is not a bottleneck). A job's first step comes about 2 min after its start (the dataset is tokenized row by row). So on 4 cards the finish time is OntoNotes' own: 9,360 steps at 0.88 s.
+
+A job that dies of CUDA out-of-memory at a micro-batch or evaluation batch set by hand trains again at 8 x 4 and 64 (`tools/teacher_job.sh`; the summary names it, the first log stays as `logs/<name>.oom.log`), the launcher says before it starts whether vLLM will be used, and `finetune.py` prints `peak_alloc` after every training log line.
 
 `pytest tests` checks the launcher (with a stand-in `torchrun`), `best_lora.py`, the backend choice and its fallback in `eval_loop.py`, the teacher scripts' commands and `download.sh` without a GPU. pytest is not in `requirements.txt` (`uv pip install --python .venv pytest`). The tests were written on macOS: on a new server run them once before the smoke line.
 

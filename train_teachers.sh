@@ -13,14 +13,18 @@
 # stay on the server (no HF upload from here).
 #   PLAN=1     print the queues and exit: nothing is started, nothing is written
 #   STATUS=1   print which teachers are done (best dev score, LoRA dir) and which queues still run, and exit
-#   H200=1     sizes for a 141 GB card, each still settable by hand: BATCH_SIZE=16 GRAD_ACC=2 (effective batch
-#              32 as before), EVAL_BATCH_SIZE=128, GEN_BACKEND=auto VLLM_MIN_ROWS=2000 (a test set of 2000 rows
-#              or more is answered by vLLM when a vLLM environment works here, see gen_backend.py; everything
-#              else, and everything where vLLM fails, by model.generate()). A job that dies of out-of-memory at
-#              these sizes runs again at the scripts' own (tools/teacher_job.sh). The sizes are estimates from
-#              row lengths, not measured on an H200: the "peak_alloc" lines of the first log show the real use.
-#              VLLM_TIMEOUT_S=1500: a vLLM that hangs is given up after 25 min per try (gen_backend.py's own
-#              limit is 1.5 h for OntoNotes), the time model.generate() needs for the largest test set.
+#   H200=1     what measurably helped on a 4x H200 box (141 GB each), each still settable by hand:
+#              PAD_MULTIPLE=8 (a batch is padded to its longest row rounded up to 8, not 64: the same loss,
+#              about 3% less time per step), GEN_BACKEND=auto VLLM_MIN_ROWS=2000 (a test set of 2000 rows or
+#              more is answered by vLLM when a vLLM environment works here, see gen_backend.py: 4788 rows took
+#              1 min against 7 min; everything else, and everything where vLLM fails, by model.generate()),
+#              VLLM_TIMEOUT_S=1500 (a vLLM that hangs is given up after 25 min per try; gen_backend.py's own
+#              limit is 1.5 h for OntoNotes). Micro-batch and evaluation batch stay the scripts' own (8 x 4,
+#              64): the card is busy 99% of the time at those, so BATCH_SIZE=16 GRAD_ACC=2 or 32 x 1, and
+#              EVAL_BATCH_SIZE=128 or 256, took the same time and only more memory (41, 93 and 133 GB at
+#              micro-batch 8, 16, 32 on OntoNotes), and two jobs on one card each ran at half speed. A job
+#              that dies of out-of-memory at a size set by hand runs again at the scripts' own
+#              (tools/teacher_job.sh).
 #   VENV=<dir> the environment with peft, deepspeed and torchrun; default: the first of
 #              /mnt/local/uvenvs/unified-ie, ./.venv, the python already on PATH
 #   SMOKE=1    every job trains 2 optimizer steps on 64 rows, saves, scores 16 dev and 16 test rows, into
@@ -201,10 +205,10 @@ if [ -n "${busy}" ] && [ "${BUSY_OK:-0}" != 1 ]; then
 fi
 
 if [ "${H200:-0}" = 1 ]; then
-    export BATCH_SIZE=${BATCH_SIZE:-16} GRAD_ACC=${GRAD_ACC:-2} EVAL_BATCH_SIZE=${EVAL_BATCH_SIZE:-128}
+    export PAD_MULTIPLE=${PAD_MULTIPLE:-8}
     export GEN_BACKEND=${GEN_BACKEND:-auto} VLLM_MIN_ROWS=${VLLM_MIN_ROWS:-2000} VLLM_TIMEOUT_S=${VLLM_TIMEOUT_S:-1500}
 fi
-echo "settings: micro-batch ${BATCH_SIZE:-8} x ${GRAD_ACC:-4}, evaluation batch ${EVAL_BATCH_SIZE:-64}, answers from ${GEN_BACKEND:-hf}"
+echo "settings: micro-batch ${BATCH_SIZE:-8} x ${GRAD_ACC:-4}, batches padded to a multiple of ${PAD_MULTIPLE:-64}, evaluation batch ${EVAL_BATCH_SIZE:-64}, answers from ${GEN_BACKEND:-hf}"
 if [ $(( ${BATCH_SIZE:-8} * ${GRAD_ACC:-4} )) != 32 ]; then
     echo "WARNING: effective batch $(( ${BATCH_SIZE:-8} * ${GRAD_ACC:-4} )), the teachers of the KD runs were trained at 32 (BATCH_SIZE x GRAD_ACC)"
 fi

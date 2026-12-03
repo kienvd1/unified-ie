@@ -193,7 +193,7 @@ def test_fewer_teachers_than_gpus(repo):
 
 
 def test_out_of_memory_falls_back(repo):
-    out = launch(repo, GPUS="0 1", H200="1", FAKE_OOM_ABOVE="8")
+    out = launch(repo, GPUS="0 1", H200="1", BATCH_SIZE="16", GRAD_ACC="2", EVAL_BATCH_SIZE="128", FAKE_OOM_ABOVE="8")
     assert out.returncode == 0, out.text
     done = rows(out, "done")
     assert sorted(done) == sorted(NAMES)
@@ -243,16 +243,19 @@ def test_h200_sets_the_defaults(repo):
     assert out.returncode == 0, out.text
     assert len(calls(repo)) == 14
     for call in calls(repo):
-        assert [value(call, f) for f in ("--batch-size", "--gradient-accumulation-steps", "--eval-batch-size",
-                                         "--gen-backend", "--vllm-min-rows")] == ["16", "2", "128", "auto", "2000"]
+        # micro-batch and evaluation batch stay the scripts' own: measured on an H200, a larger one of either
+        # takes the same time per step (16 x 2, 32 x 1) or per row (128, 256) and only more memory
+        assert [value(call, f) for f in ("--batch-size", "--gradient-accumulation-steps", "--eval-batch-size", "--gen-backend",
+                                         "--vllm-min-rows", "--pad-multiple")] == ["8", "4", "64", "auto", "2000", "8"]
         assert call["vllm_timeout"] == "1500"         # a vLLM that hangs costs minutes, not hours, before generate() takes over
-    assert "sft_4B_ner_v2_ontonotes/e5-bs16-lr0.0001-G2-" in rows(out, "done")["ontonotes"]
+    assert "sft_4B_ner_v2_ontonotes/e5-bs8-lr0.0001-G4-" in rows(out, "done")["ontonotes"]
+    assert "micro-batch 8 x 4, batches padded to a multiple of 8, evaluation batch 64" in out.stdout
     assert "no vLLM environment" in out.stdout        # this machine has none: the launcher says so before it starts
 
 
 def test_h200_values_can_be_set_by_hand(repo):
-    out = launch(repo, PLAN="1", H200="1", BATCH_SIZE="8", GRAD_ACC="4", GEN_BACKEND="hf")
-    assert "micro-batch 8 x 4, evaluation batch 128" in out.stdout
+    out = launch(repo, PLAN="1", H200="1", BATCH_SIZE="16", GRAD_ACC="2", EVAL_BATCH_SIZE="128", PAD_MULTIPLE="64", GEN_BACKEND="hf")
+    assert "micro-batch 16 x 2, batches padded to a multiple of 64, evaluation batch 128" in out.stdout
     assert "no vLLM environment" not in out.stdout
 
 
@@ -388,7 +391,7 @@ def test_a_job_that_failed_now_is_not_hidden_by_an_earlier_run(repo):
 
 
 def test_summary_names_the_lora_the_students_take(repo):
-    early = launch(repo, GPUS="0 1", H200="1", FAKE_EPOCHS_DONE="2", FAKE_SCORE_BASE="90")
+    early = launch(repo, GPUS="0 1", BATCH_SIZE="16", GRAD_ACC="2", FAKE_EPOCHS_DONE="2", FAKE_SCORE_BASE="90")
     assert early.returncode == 1
     out = launch(repo, GPUS="0 1")                    # 8 x 4 in its own <settings> dir, finished, best dev 54
     assert out.returncode == 0, out.text
