@@ -15,9 +15,10 @@
 #   STATUS=1   print which teachers are done (best dev score, LoRA dir) and which queues still run, and exit
 #   H200=1     what measurably helped on a 4x H200 box (141 GB each), each still settable by hand:
 #              PAD_MULTIPLE=8 (a batch is padded to its longest row rounded up to 8, not 64: the same loss,
-#              about 3% less time per step), GEN_BACKEND=auto VLLM_MIN_ROWS=2000 (a test set of 2000 rows or
+#              about 3% less time per step), GEN_BACKEND=auto VLLM_MIN_ROWS=500 (a test set of 500 rows or
 #              more is answered by vLLM when a vLLM environment works here, see gen_backend.py: 4788 rows took
-#              1 min against 7 min; everything else, and everything where vLLM fails, by model.generate()),
+#              1 min against 7 min, and model.generate() needed 3-5 min per epoch for test sets of 930-1649
+#              rows; dev, ACE's 284 test rows and everything where vLLM fails are answered by model.generate()),
 #              VLLM_TIMEOUT_S=1500 (a vLLM that hangs is given up after 25 min per try; gen_backend.py's own
 #              limit is 1.5 h for OntoNotes). Micro-batch and evaluation batch stay the scripts' own (8 x 4,
 #              64): the card is busy 99% of the time at those, so BATCH_SIZE=16 GRAD_ACC=2 or 32 x 1, and
@@ -206,7 +207,7 @@ fi
 
 if [ "${H200:-0}" = 1 ]; then
     export PAD_MULTIPLE=${PAD_MULTIPLE:-8}
-    export GEN_BACKEND=${GEN_BACKEND:-auto} VLLM_MIN_ROWS=${VLLM_MIN_ROWS:-2000} VLLM_TIMEOUT_S=${VLLM_TIMEOUT_S:-1500}
+    export GEN_BACKEND=${GEN_BACKEND:-auto} VLLM_MIN_ROWS=${VLLM_MIN_ROWS:-500} VLLM_TIMEOUT_S=${VLLM_TIMEOUT_S:-1500}
 fi
 echo "settings: micro-batch ${BATCH_SIZE:-8} x ${GRAD_ACC:-4}, batches padded to a multiple of ${PAD_MULTIPLE:-64}, evaluation batch ${EVAL_BATCH_SIZE:-64}, answers from ${GEN_BACKEND:-hf}"
 if [ $(( ${BATCH_SIZE:-8} * ${GRAD_ACC:-4} )) != 32 ]; then

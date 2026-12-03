@@ -246,7 +246,7 @@ def test_h200_sets_the_defaults(repo):
         # micro-batch and evaluation batch stay the scripts' own: measured on an H200, a larger one of either
         # takes the same time per step (16 x 2, 32 x 1) or per row (128, 256) and only more memory
         assert [value(call, f) for f in ("--batch-size", "--gradient-accumulation-steps", "--eval-batch-size", "--gen-backend",
-                                         "--vllm-min-rows", "--pad-multiple")] == ["8", "4", "64", "auto", "2000", "8"]
+                                         "--vllm-min-rows", "--pad-multiple")] == ["8", "4", "64", "auto", "500", "8"]
         assert call["vllm_timeout"] == "1500"         # a vLLM that hangs costs minutes, not hours, before generate() takes over
     assert "sft_4B_ner_v2_ontonotes/e5-bs8-lr0.0001-G4-" in rows(out, "done")["ontonotes"]
     assert "micro-batch 8 x 4, batches padded to a multiple of 8, evaluation batch 64" in out.stdout
