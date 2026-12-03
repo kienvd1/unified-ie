@@ -22,10 +22,12 @@ CKPT="Qwen/Qwen3-4B-Instruct-2507"
 # data
 DATA_DIR="${BASE_PATH}/processed_data/general_domain/${DATA}/qwen/"
 # hp: one 80GB GPU (B200): micro-batch 8 x GRAD_ACC 4 = effective batch 32, as 2 x 8 x 2 GPUs before
-BATCH_SIZE=8
+# A larger card takes these from the environment (train_teachers.sh H200=1: 16 x 2, evaluation batch 128);
+# keep BATCH_SIZE x GRAD_ACC = 32. The results dir name carries both, so such a run has its own <settings> dir.
+BATCH_SIZE=${BATCH_SIZE:-8}
 LR=0.0001
-GRAD_ACC=4
-EVAL_BATCH_SIZE=64
+GRAD_ACC=${GRAD_ACC:-4}
+EVAL_BATCH_SIZE=${EVAL_BATCH_SIZE:-64}
 EPOCHS=${EPOCHS:-5}   # the first teachers (2026-10-26/27) had 3; run.sh trains those 2 more from their last checkpoint
 # length
 MAX_LENGTH=768
@@ -49,6 +51,9 @@ OPTS+=" --dev-num -1"
 # dev answers every epoch, test answers after every epoch (EVAL_MODE=every, default)
 # or, with EVAL_MODE=best, when dev triple F1 improves
 OPTS+=" --eval-gen-mode ${EVAL_MODE:-every}"
+# GEN_BACKEND=auto|vllm: answers from vLLM (gen_backend.py) for a split of VLLM_MIN_ROWS rows or more; auto goes back to
+# model.generate() where vLLM does not work. Default hf: model.generate() for everything.
+[ "${GEN_BACKEND:-hf}" != "hf" ] && OPTS+=" --gen-backend ${GEN_BACKEND} --vllm-min-rows ${VLLM_MIN_ROWS:-0}"
 # pad each batch to its longest row
 OPTS+=" --dynamic-pad"
 # hp

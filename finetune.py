@@ -444,6 +444,9 @@ def finetune(args, tokenizer: AutoTokenizer, model: deepspeed.DeepSpeedEngine, o
                 print_rank("*" * 100)
                 save_rank(log_str, os.path.join(args.save, "log.txt"))
                 total_loss, total_distil_loss, total_time = 0.0, 0.0, 0.0
+                # how much of the card this micro-batch size uses (peak since the start, evaluation included)
+                print_rank("train | alloc {:.4f} GB | peak_alloc {:.4f} GB".format(
+                    torch.cuda.memory_allocated() / 1e9, torch.cuda.max_memory_allocated() / 1e9))
                 if mto is not None:
                     mto_line = mto.log_line()
                     print_rank(mto_line)
