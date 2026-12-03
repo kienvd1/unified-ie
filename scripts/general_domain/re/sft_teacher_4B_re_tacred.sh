@@ -56,6 +56,7 @@ OPTS+=" --eval-gen-mode ${EVAL_MODE:-every}"
 [ "${GEN_BACKEND:-hf}" != "hf" ] && OPTS+=" --gen-backend ${GEN_BACKEND} --vllm-min-rows ${VLLM_MIN_ROWS:-0}"
 # pad each batch to its longest row
 OPTS+=" --dynamic-pad"
+[ -n "${PAD_MULTIPLE:-}" ] && OPTS+=" --pad-multiple ${PAD_MULTIPLE}"
 # hp
 OPTS+=" --lr ${LR}"
 OPTS+=" --batch-size ${BATCH_SIZE}"

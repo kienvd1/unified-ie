@@ -231,8 +231,9 @@ class LMTrainDataset(Dataset):
 
     def batch_width(self, samples):
         """Columns of the model inputs: --max-length, or with dynamic padding the longest row of the
-        batch rounded up to a multiple of 64 (at most --max-length). Rows are right padded and attention
-        is causal, so a row's logits do not depend on its padding. From new_nothing/OpenED."""
+        batch rounded up to a multiple of --pad-multiple (64 unless set; at most --max-length). Rows are
+        right padded and attention is causal, so a row's logits do not depend on its padding. From
+        new_nothing/OpenED."""
         if not getattr(self.args, "dynamic_pad_effective", False):
             return self.max_length
         need = 1
@@ -240,7 +241,8 @@ class LMTrainDataset(Dataset):
             ids = sample["input_ids"]
             n = len(ids) - 1 if (4294967295 in ids or 65535 in ids) else len(ids)
             need = max(need, min(n, self.max_length) - 1)
-        return min(self.max_length, -(-need // 64) * 64)
+        multiple = max(1, getattr(self.args, "pad_multiple", 64))
+        return min(self.max_length, -(-need // multiple) * multiple)
 
     def collate(self, samples):
         bs = len(samples)

@@ -14,8 +14,8 @@ SCRIPTS = [
     ("scripts/general_domain/re/sft_teacher_4B_re_fewrel.sh", []),
     ("scripts/domains/sft_teacher_4B.sh", ["specific_domain", "ner", "bc5cdr"]),
 ]
-OVERRIDES = ("BATCH_SIZE", "GRAD_ACC", "EVAL_BATCH_SIZE", "GEN_BACKEND", "VLLM_MIN_ROWS", "EPOCHS", "EVAL_MODE",
-             "PEFT_PATH", "GPU", "PORT")
+OVERRIDES = ("BATCH_SIZE", "GRAD_ACC", "EVAL_BATCH_SIZE", "GEN_BACKEND", "VLLM_MIN_ROWS", "PAD_MULTIPLE", "EPOCHS",
+             "EVAL_MODE", "PEFT_PATH", "GPU", "PORT")
 # the last commit before the overrides existed: the scripts as their authors run them. A commit, not a branch
 # name: a branch moves on to hold these scripts, and a checkout of one branch has no other.
 BEFORE = "3454efb36a6ca11951f3b4c4595bdc910a19e7c5"
@@ -64,7 +64,13 @@ def test_defaults_without_overrides(tmp_path, script, script_args):
     assert value(args, "--batch-size") == "8"
     assert value(args, "--gradient-accumulation-steps") == "4"
     assert value(args, "--eval-batch-size") == "64"
-    assert "--gen-backend" not in args and "--vllm-min-rows" not in args
+    assert "--gen-backend" not in args and "--vllm-min-rows" not in args and "--pad-multiple" not in args
+
+
+@pytest.mark.parametrize("script, script_args", SCRIPTS)
+def test_pad_multiple_reaches_torchrun(tmp_path, script, script_args):
+    args = torchrun_args(tmp_path, open(os.path.join(REPO, script)).read(), script_args, PAD_MULTIPLE="8")
+    assert value(args, "--pad-multiple") == "8"
 
 
 @pytest.mark.parametrize("script, script_args", SCRIPTS)

@@ -91,8 +91,13 @@ def add_data_args(parser: argparse.ArgumentParser):
                             "the rest dropped. Epochs then run over the subset as usual, so no row is repeated more "
                             "than in full-data training (unlike --balance-alpha)")
     group.add_argument("--dynamic-pad", action="store_true",
-                       help="pad each batch to its longest row (rounded up to 64) instead of --max-length; "
-                            "ignored with the span loss or --student-gen")
+                       help="pad each batch to its longest row (rounded up to --pad-multiple) instead of "
+                            "--max-length; ignored with the span loss or --student-gen")
+    group.add_argument("--pad-multiple", type=int, default=64,
+                       help="with --dynamic-pad, the batch width is the longest row rounded up to a multiple of "
+                            "this. Rows are right padded under causal attention, so the loss does not depend on "
+                            "it; a smaller value means fewer padding tokens through the model (on the teachers' "
+                            "data, 8 instead of 64 is about 9%% fewer tokens)")
     group.add_argument("--eval-gen-mode", type=str, default="every", choices=["every", "best"],
                        help="every: dev and test answers at each evaluation (as before); best: dev answers at each "
                             "evaluation, test answers only when the dev score improves")
